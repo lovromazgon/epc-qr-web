@@ -35,7 +35,8 @@ describe("parseUpn", () => {
     expect(f.recipientName).toBe("SNAGA D.O.O.");
     expect(f.recipientIban).toBe("SI56020360253863406");
     expect(f.amount).toBeCloseTo(14.71);
-    expect(f.reference).toBe("SI12 1033842574531");
+    // Stored verbatim (no display space) so it isn't mutated in the EPC payload.
+    expect(f.reference).toBe("SI121033842574531");
     expect(f.purposeText).toBe("Plačilo računa");
     expect(f.dueDate).toBe("17.04.2026");
     expect(f.payerName).toBe("JANEZ NOVAK");

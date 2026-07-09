@@ -13,7 +13,7 @@ import {
   getInvoiceByHash,
   putInvoice,
 } from "./store";
-import { formatDateTime, formatIban, money } from "./format";
+import { formatDateTime, formatIban, formatReference, money } from "./format";
 
 type View = { name: "list" } | { name: "detail"; id: string } | { name: "pay" };
 
@@ -240,7 +240,7 @@ function renderFields(f: UpnFields): HTMLElement {
   add("Recipient IBAN", formatIban(f.recipientIban));
   add("Recipient address", [f.recipientStreet, f.recipientCity].filter(Boolean).join(", "));
   add("Amount", money.format(f.amount));
-  add("Reference", f.reference);
+  add("Reference", formatReference(f.reference));
   add("Purpose code", f.purposeCode);
   add("Purpose", f.purposeText);
   add("Due date", f.dueDate);
@@ -298,7 +298,7 @@ function renderPayCard(inv: InvoiceRecord): HTMLElement {
       h("span", { class: "invoice-amount" }, money.format(inv.fields.amount)),
     ),
     inv.fields.reference
-      ? h("div", { class: "pay-card-ref" }, inv.fields.reference)
+      ? h("div", { class: "pay-card-ref" }, formatReference(inv.fields.reference))
       : document.createComment("no-ref"),
     h("div", { class: "qr-panels" },
       h("figure", { class: "panel" }, makeEpcImg(inv), h("figcaption", {}, "EPC QR — scan to pay")),

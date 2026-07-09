@@ -63,15 +63,11 @@ export function parseUpn(raw: string): UpnFields {
     purposeText: field(IDX.purposeText),
     dueDate: field(IDX.dueDate),
     recipientIban,
-    reference: formatReference(field(IDX.reference)),
+    // Stored verbatim — this value is transmitted as the EPC remittance, so no
+    // display formatting may be applied here (see formatReference in format.ts).
+    reference: field(IDX.reference),
     recipientName,
     recipientStreet: field(IDX.recipientStreet),
     recipientCity: field(IDX.recipientCity),
   };
-}
-
-// Slovenian references are "SI" + 2-digit model + the reference itself.
-// Insert a space after the 4-char prefix for readability (e.g. "SI12 1033...").
-function formatReference(ref: string): string {
-  return ref.length > 4 ? `${ref.slice(0, 4)} ${ref.slice(4)}` : ref;
 }

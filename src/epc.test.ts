@@ -12,7 +12,7 @@ function fields(overrides: Partial<UpnFields> = {}): UpnFields {
     purposeText: "Plačilo računa",
     dueDate: "",
     recipientIban: "SI56020360253863406",
-    reference: "SI12 1033842574531",
+    reference: "SI121033842574531",
     recipientName: "SNAGA D.O.O.",
     recipientStreet: "",
     recipientCity: "",
@@ -34,9 +34,13 @@ describe("buildEpcPayload", () => {
         "EUR14.71",
         "",
         "",
-        "SI12 1033842574531",
+        "SI121033842574531",
       ].join("\n"),
     );
+  });
+
+  it("keeps the reference free of display formatting (no spaces leak in)", () => {
+    expect(buildEpcPayload(fields()).split("\n").at(-1)).toBe("SI121033842574531");
   });
 
   it("trims trailing zeros from the amount", () => {
