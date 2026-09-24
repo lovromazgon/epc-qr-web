@@ -32,4 +32,6 @@ export interface InvoiceRecord {
   hash: string;
   /** Epoch millis when marked paid, or null while unpaid. */
   paidAt: number | null;
+  /** Epoch millis of the last edit; sync keeps the newest. Unset until edited. */
+  updatedAt?: number;
 }

@@ -1,6 +1,7 @@
 // End-to-end smoke test: builds are served by `vite preview`, then a headless
 // Chromium uploads a fixture UPN QR and checks the full flow — list item,
-// detail view, EPC QR image, and parsed fields. Run with `npm run test:e2e`.
+// detail view, EPC QR image, and parsed fields — and then Google Drive sync
+// between two devices against a fake Drive. Run with `npm run test:e2e`.
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -28,6 +29,129 @@ function startPreview() {
 function assert(cond, msg) {
   if (!cond) throw new Error(`ASSERT FAILED: ${msg}`);
   console.log(`  ✓ ${msg}`);
+}
+
+// ---- Google Drive sync, against fakes -------------------------------------
+
+// Stands in for the Google sign-in library: grants a token without a popup.
+const FAKE_GIS = `window.google = { accounts: { oauth2: {
+  initTokenClient: (config) => ({
+    requestAccessToken: () => setTimeout(() => config.callback({ access_token: "fake-token", expires_in: 3600 })),
+  }),
+  hasGrantedAllScopes: () => true,
+} } };`;
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, content-type",
+  "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE",
+};
+
+// In-memory Drive appDataFolder implementing the few v3 calls the app makes.
+function fakeDrive() {
+  const files = new Map(); // id -> { name, type, body: Buffer }
+  let nextId = 1;
+  async function handle(route) {
+    const req = route.request();
+    const u = new URL(req.url());
+    const reply = (status, body = "", type = "application/json") =>
+      route.fulfill({ status, headers: { ...CORS, "Content-Type": type }, body });
+    if (req.method() === "OPTIONS") return reply(204);
+    if (req.headers()["authorization"] !== "Bearer fake-token") return reply(401);
+    const id = /\/files\/([^/]+)$/.exec(u.pathname)?.[1];
+
+    if (req.method() === "GET" && id === undefined) {
+      const list = [...files].map(([fileId, f]) => ({ id: fileId, name: f.name }));
+      return reply(200, JSON.stringify({ files: list }));
+    }
+    if (req.method() === "GET") {
+      const file = files.get(id);
+      return file ? reply(200, file.body, file.type) : reply(404);
+    }
+    if (req.method() === "POST") {
+      // multipart/related: a JSON metadata part, then the media part.
+      const boundary = /boundary=(.+)$/.exec(req.headers()["content-type"])[1];
+      const [meta, media] = req.postDataBuffer().toString("latin1").split(`--${boundary}`).slice(1, 3)
+        .map((part) => {
+          const split = part.indexOf("\r\n\r\n");
+          return {
+            type: /Content-Type: ([^;\r]+)/.exec(part.slice(0, split))[1],
+            body: Buffer.from(part.slice(split + 4, -2), "latin1"),
+          };
+        });
+      const { name, parents } = JSON.parse(meta.body.toString());
+      if (parents?.[0] !== "appDataFolder") return reply(400);
+      files.set(String(nextId), { name, type: media.type, body: media.body });
+      return reply(200, JSON.stringify({ id: String(nextId++) }));
+    }
+    if (req.method() === "PATCH") {
+      files.get(id).body = req.postDataBuffer();
+      return reply(200, "{}");
+    }
+    if (req.method() === "DELETE") return reply(files.delete(id) ? 204 : 404);
+    return reply(405);
+  }
+  return { files, handle };
+}
+
+// Two browser contexts are two devices sharing one Google account.
+async function testDriveSync(browser, url) {
+  const drive = fakeDrive();
+  async function device() {
+    const context = await browser.newContext();
+    await context.route("https://accounts.google.com/gsi/client", (route) =>
+      route.fulfill({ contentType: "text/javascript", body: FAKE_GIS }));
+    await context.route("https://www.googleapis.com/**", drive.handle);
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => dialog.accept());
+    await page.goto(url);
+    return page;
+  }
+  const synced = (page) =>
+    page.locator(".sync-bar:has-text('Synced with Google Drive')").waitFor({ timeout: 10000 });
+
+  console.log("\nDrive sync:");
+  const laptop = await device();
+  await laptop.setInputFiles('input[type="file"]', fixture);
+  await laptop.locator(".invoice-item").first().waitFor({ timeout: 10000 });
+  assert(drive.files.size === 0, "nothing reaches Drive before connecting");
+
+  await laptop.locator("button:has-text('Sync with Google Drive')").click();
+  await synced(laptop);
+  const names = [...drive.files.values()].map((f) => f.name);
+  assert(
+    names.includes("index.json") && names.some((n) => n.startsWith("img-")),
+    "connecting uploads the existing local code and its image",
+  );
+
+  const phone = await device();
+  await phone.locator("button:has-text('Sync with Google Drive')").click();
+  await phone.locator(".invoice-item").first().waitFor({ timeout: 10000 });
+  assert(
+    (await phone.locator(".invoice-recipient").textContent()) === "PODJETJE ČŠŽ D.O.O.",
+    "second device downloads the code",
+  );
+  await phone.locator(".invoice-item").first().click();
+  await phone.waitForFunction(() => {
+    const el = document.querySelector("img.original-image");
+    return el instanceof HTMLImageElement && el.complete && el.naturalWidth > 0;
+  }, { timeout: 10000 });
+  assert(true, "second device shows the downloaded original image");
+
+  await phone.locator("button:has-text('Mark as paid')").click();
+  await phone.locator(".paid-badge").waitFor();
+  await synced(phone);
+  await laptop.reload();
+  await laptop.locator(".invoice-item.paid").first().waitFor({ timeout: 10000 });
+  assert(true, "paid on the second device shows as paid on the first");
+
+  await laptop.locator(".invoice-item .icon-btn").first().click();
+  await laptop.locator(".empty-title:has-text('No codes yet')").waitFor();
+  await synced(laptop);
+  assert(![...drive.files.values()].some((f) => f.name.startsWith("img-")), "deleting removes the image from Drive");
+  await phone.reload();
+  await phone.locator(".empty-title:has-text('No codes yet')").waitFor({ timeout: 10000 });
+  assert(true, "deleted on the first device disappears on the second");
 }
 
 const { proc, url } = await startPreview();
@@ -103,6 +227,16 @@ try {
   );
   assert((await page.locator(".invoice-item").count()) === 1, "still exactly one item after duplicate");
 
+  // ---- grouping ----
+  assert((await page.locator(".group-title").first().textContent()) === "Unpaid", "grouped by payment by default");
+  await page.selectOption(".group-by select", "due");
+  await page.locator(".invoice-date:text-matches('^(Due |No due date)')").waitFor({ timeout: 5000 });
+  assert(true, "grouping by due date shows due dates");
+  await page.reload();
+  await page.locator(".invoice-item").first().waitFor({ timeout: 10000 });
+  assert((await page.locator(".group-by select").inputValue()) === "due", "grouping choice survives reload");
+  await page.selectOption(".group-by select", "paid");
+
   // ---- paid workflow ----
   // Mark paid from the list tick.
   await page.locator(".invoice-item .tick").first().click();
@@ -131,6 +265,8 @@ try {
   assert(true, "paying the last invoice shows the all-caught-up state");
 
   assert(errors.length === 0, `no external/failed requests (saw: ${errors.join("; ") || "none"})`);
+
+  await testDriveSync(browser, url);
   console.log("\nE2E PASSED");
 } catch (err) {
   failed = true;

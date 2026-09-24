@@ -83,6 +83,16 @@ body {
   margin: 8px 0 0;
 }
 
+.sync-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
 /* ---- buttons ---- */
 
 .btn {
@@ -103,6 +113,11 @@ body {
 .btn:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+.btn-small {
+  padding: 5px 12px;
+  font-size: 13.5px;
 }
 
 .btn-primary {
@@ -223,6 +238,33 @@ body {
 }
 
 /* ---- invoice list ---- */
+
+.group-by {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13.5px;
+}
+
+.group-by select {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.group-title {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin: 20px 0 8px;
+}
 
 .invoice-list {
   list-style: none;

@@ -14,6 +14,16 @@ import {
   putInvoice,
 } from "./store";
 import { formatDateTime, formatIban, formatReference, money } from "./format";
+import {
+  connectDrive,
+  disconnectDrive,
+  DriveAuthError,
+  hasDriveToken,
+  isDriveLinked,
+  loadGoogleSignIn,
+} from "./drive";
+import { syncWithDrive } from "./sync";
+import { groupInvoices, type GroupBy } from "./group";
 
 type View = { name: "list" } | { name: "detail"; id: string } | { name: "pay" };
 
@@ -21,6 +31,17 @@ const app = document.getElementById("app") as HTMLDivElement;
 let view: View = { name: "list" };
 let banner: { kind: "error" | "info"; text: string } | null = null;
 let busy = false;
+let syncing = false;
+let syncError: string | null = null;
+
+const GROUP_BY_KEY = "upn-epc-qr:group-by";
+const groupByOptions: [GroupBy, string][] = [
+  ["created", "Date added"],
+  ["paid", "Payment date"],
+  ["due", "Due date"],
+];
+let groupBy: GroupBy =
+  groupByOptions.find(([value]) => value === localStorage.getItem(GROUP_BY_KEY))?.[0] ?? "paid";
 let objectUrls: string[] = [];
 
 // ---- small DOM helper -------------------------------------------------------
@@ -78,12 +99,38 @@ function renderHeader(): HTMLElement {
     "header",
     { class: "app-header" },
     h("div", { class: "brand" }, h("span", { class: "logo" }, "🧾"), h("h1", {}, "UPN → EPC")),
-    h(
-      "p",
-      { class: "tagline" },
-      "Convert Slovenian UPN codes to EPC (SEPA) QR codes. Everything stays on your device.",
-    ),
+    h("p", { class: "tagline" }, "Convert Slovenian UPN codes to EPC (SEPA) QR codes."),
+    renderSyncBar(),
   );
+}
+
+function renderSyncBar(): HTMLElement {
+  const bar = h("div", { class: "sync-bar" });
+  const button = (label: string, onclick: () => void) =>
+    h("button", { class: "btn btn-ghost btn-small", onclick }, label);
+
+  if (!isDriveLinked()) {
+    bar.append(
+      h("span", {}, "Everything stays on this device."),
+      button("Sync with Google Drive", () => void onConnect()),
+    );
+    return bar;
+  }
+  if (syncing) {
+    bar.append(h("span", {}, "Syncing with Google Drive…"));
+  } else if (!hasDriveToken()) {
+    bar.append(h("span", {}, "Google Drive sync paused."), button("Sign in to sync", () => void onConnect()));
+  } else if (syncError !== null) {
+    bar.append(h("span", {}, `Sync failed: ${syncError}`), button("Retry", () => void runSync()));
+  } else {
+    bar.append(h("span", {}, "Synced with Google Drive."));
+  }
+  bar.append(button("Disconnect", onDisconnect));
+  return bar;
+}
+
+function updateSyncBar(): void {
+  app.querySelector(".sync-bar")?.replaceWith(renderSyncBar());
 }
 
 function renderBanner(b: NonNullable<typeof banner>): HTMLElement {
@@ -99,8 +146,6 @@ function renderBanner(b: NonNullable<typeof banner>): HTMLElement {
 
 async function renderList(): Promise<HTMLElement> {
   const invoices = await getAllInvoices();
-  // Unpaid first, then newest first within each group.
-  invoices.sort((a, b) => Number(!!a.paidAt) - Number(!!b.paidAt) || b.createdAt - a.createdAt);
   const unpaidCount = invoices.filter((i) => !i.paidAt).length;
   const section = h("section", { class: "list-view" });
 
@@ -129,12 +174,34 @@ async function renderList(): Promise<HTMLElement> {
     return section;
   }
 
-  const list = h("ul", { class: "invoice-list" });
-  for (const inv of invoices) {
-    list.append(renderListItem(inv));
+  section.append(renderGroupBySelect());
+  for (const group of groupInvoices(invoices, groupBy)) {
+    const list = h("ul", { class: "invoice-list" });
+    for (const inv of group.invoices) list.append(renderListItem(inv));
+    section.append(h("h2", { class: "group-title" }, group.label), list);
   }
-  section.append(list);
   return section;
+}
+
+function renderGroupBySelect(): HTMLElement {
+  const select = h("select", {
+    onchange: () => {
+      groupBy = groupByOptions.find(([value]) => value === select.value)?.[0] ?? groupBy;
+      localStorage.setItem(GROUP_BY_KEY, groupBy);
+      void render();
+    },
+  });
+  for (const [value, label] of groupByOptions) {
+    select.append(h("option", { value, selected: value === groupBy }, label));
+  }
+  return h("label", { class: "group-by" }, "Group by ", select);
+}
+
+/** The list item's date line, matching the date the list is grouped by. */
+function listItemDate(inv: InvoiceRecord): string {
+  if (groupBy === "due") return inv.fields.dueDate !== "" ? `Due ${inv.fields.dueDate}` : "No due date";
+  if (groupBy === "paid" && inv.paidAt !== null) return `Paid ${formatDateTime(inv.paidAt)}`;
+  return formatDateTime(inv.createdAt);
 }
 
 function renderListItem(inv: InvoiceRecord): HTMLElement {
@@ -150,7 +217,7 @@ function renderListItem(inv: InvoiceRecord): HTMLElement {
       "div",
       { class: "invoice-main" },
       h("span", { class: "invoice-recipient" }, inv.fields.recipientName),
-      h("span", { class: "invoice-date" }, formatDateTime(inv.createdAt)),
+      h("span", { class: "invoice-date" }, listItemDate(inv)),
     ),
     h(
       "div",
@@ -312,8 +379,9 @@ function renderPayCard(inv: InvoiceRecord): HTMLElement {
 }
 
 async function setPaid(inv: InvoiceRecord, paid: boolean): Promise<void> {
-  await putInvoice({ ...inv, paidAt: paid ? Date.now() : null });
+  await putInvoice({ ...inv, paidAt: paid ? Date.now() : null, updatedAt: Date.now() });
   await render();
+  void runSync();
 }
 
 // ---- add / delete actions ---------------------------------------------------
@@ -360,6 +428,7 @@ async function handleFiles(files: File[]): Promise<void> {
   busy = false;
   banner = summarize(added, duplicates, failures, files.length);
   await render();
+  if (added > 0) void runSync();
 }
 
 /** Returns true when a new invoice was added, false when it was a duplicate. */
@@ -422,12 +491,52 @@ async function onDelete(inv: InvoiceRecord, fromDetail = false): Promise<void> {
   await deleteInvoice(inv.id);
   if (fromDetail) navigate({ name: "list" });
   else await render();
+  void runSync();
 }
 
 async function onClearAll(): Promise<void> {
-  if (!confirm("Delete all stored codes? This cannot be undone.")) return;
+  const synced = isDriveLinked() ? " They are also removed from Google Drive and your other devices." : "";
+  if (!confirm(`Delete all stored codes? This cannot be undone.${synced}`)) return;
   await clearAllInvoices();
   await render();
+  void runSync();
+}
+
+// ---- Google Drive sync ------------------------------------------------------
+
+async function runSync(): Promise<void> {
+  if (!isDriveLinked() || !hasDriveToken()) return;
+  syncing = true;
+  updateSyncBar();
+  let changed = false;
+  try {
+    changed = await syncWithDrive();
+    syncError = null;
+  } catch (err) {
+    // An expired token only pauses sync; the bar offers to sign in again.
+    syncError = err instanceof DriveAuthError ? null : describeError("", err, false);
+  }
+  syncing = false;
+  if (changed) await render();
+  else updateSyncBar();
+}
+
+async function onConnect(): Promise<void> {
+  try {
+    await connectDrive();
+  } catch (err) {
+    banner = { kind: "error", text: describeError("", err, false) };
+    await render();
+    return;
+  }
+  await runSync();
+}
+
+function onDisconnect(): void {
+  if (!confirm("Stop syncing this device? Your codes stay here and in Google Drive.")) return;
+  disconnectDrive();
+  syncError = null;
+  updateSyncBar();
 }
 
 // ---- boot -------------------------------------------------------------------
@@ -446,4 +555,11 @@ async function backfillHashes(): Promise<void> {
   }
 }
 
-void backfillHashes().then(render);
+// Load sign-in up front so "Sign in to sync" can open its popup straight from
+// the click; some browsers block popups opened after an await.
+if (isDriveLinked()) loadGoogleSignIn().catch(() => {});
+// Pick up changes made on other devices when coming back to the tab.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void runSync();
+});
+void backfillHashes().then(render).then(runSync);

@@ -2,6 +2,7 @@ import type { InvoiceRecord } from "./types";
 
 const DB_NAME = "upn-epc-qr";
 const STORE = "invoices";
+const DELETED_KEY = "upn-epc-qr:deleted";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -60,12 +61,30 @@ export function putInvoice(rec: InvoiceRecord): Promise<IDBValidKey> {
   return run("readwrite", (s) => s.put(rec));
 }
 
-export function deleteInvoice(id: string): Promise<undefined> {
-  return run("readwrite", (s) => s.delete(id));
+export async function deleteInvoice(id: string): Promise<void> {
+  await run("readwrite", (s) => s.delete(id));
+  trackDeletes([id]);
 }
 
-export function clearAllInvoices(): Promise<undefined> {
-  return run("readwrite", (s) => s.clear());
+export async function clearAllInvoices(): Promise<void> {
+  const ids = await run("readonly", (s) => s.getAllKeys());
+  await run("readwrite", (s) => s.clear());
+  trackDeletes(ids.map(String));
+}
+
+/** Ids deleted on this device that Google Drive sync has not pushed yet. */
+export function pendingDeletes(): string[] {
+  return JSON.parse(localStorage.getItem(DELETED_KEY) ?? "[]");
+}
+
+/** Drops ids from the pending list once sync has pushed them. */
+export function forgetDeletes(ids: string[]): void {
+  const pushed = new Set(ids);
+  localStorage.setItem(DELETED_KEY, JSON.stringify(pendingDeletes().filter((id) => !pushed.has(id))));
+}
+
+function trackDeletes(ids: string[]): void {
+  localStorage.setItem(DELETED_KEY, JSON.stringify([...pendingDeletes(), ...ids]));
 }
 
 /** All invoices, newest first. */
