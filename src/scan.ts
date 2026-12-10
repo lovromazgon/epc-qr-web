@@ -84,7 +84,7 @@ async function scanPdf(file: File): Promise<ScanResult> {
         READER_OPTIONS,
       );
       if (results.length > 0) {
-        const image = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/png"));
+        const image = await pageImage(canvas);
         if (!image) throw new ScanError("The PDF page could not be converted to an image.");
         return { text: decode(results[0]), image };
       }
@@ -93,4 +93,16 @@ async function scanPdf(file: File): Promise<ScanResult> {
     void task.destroy();
   }
   throw new ScanError("No QR code was found in this PDF.");
+}
+
+// Stored page image scale, relative to the scan render. The image is only for
+// reading the invoice, and it is synced to Drive, so it is kept small.
+const STORED_IMAGE_RATIO = 0.5;
+
+function pageImage(scan: HTMLCanvasElement): Promise<Blob | null> {
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(scan.width * STORED_IMAGE_RATIO);
+  canvas.height = Math.round(scan.height * STORED_IMAGE_RATIO);
+  canvas.getContext("2d")!.drawImage(scan, 0, 0, canvas.width, canvas.height);
+  return new Promise((r) => canvas.toBlob(r, "image/jpeg", 0.85));
 }

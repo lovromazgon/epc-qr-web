@@ -176,6 +176,13 @@ async function testInbox(browser, url) {
     route.fulfill({ contentType: "text/javascript", body: FAKE_GIS }));
   await context.route("https://www.googleapis.com/**", drive.handle);
   const page = await context.newPage();
+  await page.addInitScript(() => {
+    window.syncSteps = [];
+    new MutationObserver(() => {
+      const text = document.querySelector(".sync-bar span")?.textContent;
+      if (text && window.syncSteps.at(-1) !== text) window.syncSteps.push(text);
+    }).observe(document, { subtree: true, childList: true, characterData: true });
+  });
   await page.goto(url);
 
   console.log("\nGmail inbox:");
@@ -187,6 +194,12 @@ async function testInbox(browser, url) {
   );
   const bannerText = await page.locator(".banner").textContent();
   assert(bannerText?.includes("From Gmail: Added 1"), "banner reports the import");
+  const steps = await page.evaluate(() => window.syncSteps);
+  assert(
+    steps.includes("Importing from Gmail (1 of 3): reading racun.pdf…") &&
+      steps.some((step) => step.startsWith("Uploading PODJETJE ČŠŽ D.O.O. to Google Drive")),
+    "sync bar shows each import and upload step",
+  );
   assert(
     bannerText.includes("cenik.pdf") && !bannerText.includes("pogoji.pdf"),
     "banner names only the email without an invoice, not the extra PDF next to one",

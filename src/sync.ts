@@ -74,11 +74,14 @@ export function mergeIndexes(local: InvoiceMeta[], localDeleted: string[], remot
 let running: Promise<boolean> | undefined;
 let rerun = false;
 
+/** Receives a short description of the step a sync is on. */
+export type SyncProgress = (step: string) => void;
+
 /**
  * Syncs with Drive. Resolves to true when local data changed. A call made
  * while a sync is running queues one more pass instead of overlapping.
  */
-export function syncWithDrive(): Promise<boolean> {
+export function syncWithDrive(progress: SyncProgress = () => {}): Promise<boolean> {
   if (running !== undefined) {
     rerun = true;
     return running;
@@ -88,7 +91,7 @@ export function syncWithDrive(): Promise<boolean> {
     try {
       do {
         rerun = false;
-        changed = (await syncOnce()) || changed;
+        changed = (await syncOnce(progress)) || changed;
       } while (rerun);
     } finally {
       running = undefined;
@@ -101,7 +104,8 @@ export function syncWithDrive(): Promise<boolean> {
 // ponytail: last writer wins on index.json. Two devices syncing in the same
 // second can drop each other's changes; local data re-merges on the next sync,
 // except a delete, which can come back.
-async function syncOnce(): Promise<boolean> {
+async function syncOnce(progress: SyncProgress): Promise<boolean> {
+  progress("Checking Google Drive…");
   const files = await listFiles();
   const indexId = files.get(INDEX_FILE);
   const remote: Partial<SyncIndex> =
@@ -114,11 +118,12 @@ async function syncOnce(): Promise<boolean> {
   const mergedIds = new Set(merged.invoices.map((invoice) => invoice.id));
 
   // Push. Images go first so other devices never see an entry without one.
-  for (const invoice of local) {
-    if (mergedIds.has(invoice.id) && !files.has(imageFile(invoice.id))) {
-      await createFile(imageFile(invoice.id), invoice.imageBlob);
-    }
+  const toUpload = local.filter((invoice) => mergedIds.has(invoice.id) && !files.has(imageFile(invoice.id)));
+  for (const [i, invoice] of toUpload.entries()) {
+    progress(`Uploading ${invoice.fields.recipientName} to Google Drive (${i + 1} of ${toUpload.length})…`);
+    await createFile(imageFile(invoice.id), invoice.imageBlob);
   }
+  progress("Saving the list to Google Drive…");
   const index = new Blob([JSON.stringify(merged)], { type: "application/json" });
   if (indexId === undefined) await createFile(INDEX_FILE, index);
   else await updateFile(indexId, index);
@@ -148,6 +153,7 @@ async function syncOnce(): Promise<boolean> {
     const fileId = files.get(imageFile(meta.id));
     // Images upload before the index, so a missing one is rare; retry next sync.
     if (fileId === undefined || pendingDeletes().includes(meta.id)) continue;
+    progress(`Downloading ${meta.fields.recipientName} from Google Drive…`);
     await putInvoice({ ...meta, imageBlob: await downloadFile(fileId) });
     changed = true;
   }

@@ -36,6 +36,8 @@ let banner: { kind: "error" | "info"; text: string } | null = null;
 let busy = false;
 let syncing = false;
 let syncError: string | null = null;
+/** What a running sync is doing right now; shown in the sync bar. */
+let syncStep: string | null = null;
 
 const GROUP_BY_KEY = "upn-epc-qr:group-by";
 const groupByOptions: [GroupBy, string][] = [
@@ -120,7 +122,7 @@ function renderSyncBar(): HTMLElement {
     return bar;
   }
   if (syncing) {
-    bar.append(h("span", {}, "Syncing with Google Drive…"));
+    bar.append(h("span", {}, syncStep ?? "Syncing with Google Drive…"));
   } else if (!hasDriveToken()) {
     bar.append(h("span", {}, "Google Drive sync paused."), button("Sign in to sync", () => void onConnect()));
   } else if (syncError !== null) {
@@ -513,11 +515,11 @@ async function runSync(): Promise<void> {
   updateSyncBar();
   let changed = false;
   try {
-    changed = await syncWithDrive();
+    changed = await syncWithDrive(showSyncStep);
     // After the sync, so files already imported on another device count as duplicates.
     inboxRun ??= importInbox().finally(() => (inboxRun = undefined));
     if (await inboxRun) {
-      await syncWithDrive();
+      await syncWithDrive(showSyncStep);
       changed = true;
     }
     syncError = null;
@@ -526,8 +528,14 @@ async function runSync(): Promise<void> {
     syncError = err instanceof DriveAuthError ? null : describeError("", err, false);
   }
   syncing = false;
+  syncStep = null;
   if (changed) await render();
   else updateSyncBar();
+}
+
+function showSyncStep(step: string): void {
+  syncStep = step;
+  updateSyncBar();
 }
 
 // Files an outside script (the Gmail Apps Script) drops into the Drive app
@@ -549,6 +557,8 @@ async function importInbox(): Promise<boolean> {
     emails.set(messageId, [...(emails.get(messageId) ?? []), [rest.slice(messageId.length + 1) || rest, fileId]]);
   }
   if (emails.size === 0) return false;
+  const total = [...emails.values()].reduce((n, files) => n + files.length, 0);
+  let done = 0;
 
   let added = 0;
   let duplicates = 0;
@@ -557,7 +567,10 @@ async function importInbox(): Promise<boolean> {
     const errors: string[] = [];
     let found = false;
     for (const [name, fileId] of files) {
+      const step = `Importing from Gmail (${++done} of ${total}):`;
+      showSyncStep(`${step} downloading ${name}…`);
       const blob = await downloadFile(fileId);
+      showSyncStep(`${step} reading ${name}…`);
       try {
         if (await importFile(new File([blob], name, { type: blob.type }))) added += 1;
         else duplicates += 1;
