@@ -4,6 +4,7 @@
 // app still works offline and while signed out; each sync merges both sides.
 import type { InvoiceRecord } from "./types";
 import { createFile, deleteFile, downloadFile, listFiles, updateFile } from "./drive";
+import { loadDebtor, newerDebtor, saveDebtor, type StoredDebtor } from "./settings";
 import {
   deleteInvoice,
   forgetDeletes,
@@ -28,6 +29,7 @@ export interface SyncIndex {
 }
 
 const INDEX_FILE = "index.json";
+const SETTINGS_FILE = "settings.json";
 
 function imageFile(id: string): string {
   return `img-${id}`;
@@ -116,6 +118,7 @@ async function syncOnce(progress: SyncProgress): Promise<boolean> {
     deleted: remote.deleted ?? [],
   });
   const mergedIds = new Set(merged.invoices.map((invoice) => invoice.id));
+  await syncSettings(files.get(SETTINGS_FILE));
 
   // Push. Images go first so other devices never see an entry without one.
   const toUpload = local.filter((invoice) => mergedIds.has(invoice.id) && !files.has(imageFile(invoice.id)));
@@ -159,4 +162,18 @@ async function syncOnce(progress: SyncProgress): Promise<boolean> {
   }
   forgetDeletes(merged.deleted);
   return changed;
+}
+
+/** Keeps the payer details (for the bank export) the same on every device. */
+async function syncSettings(fileId: string | undefined): Promise<void> {
+  const local = loadDebtor();
+  const remote: StoredDebtor | null =
+    fileId === undefined ? null : JSON.parse(await (await downloadFile(fileId)).text());
+  const winner = newerDebtor(local, remote);
+  if (winner === null) return;
+  if (winner !== local) saveDebtor(winner);
+  if (winner === remote) return;
+  const blob = new Blob([JSON.stringify(winner)], { type: "application/json" });
+  if (fileId === undefined) await createFile(SETTINGS_FILE, blob);
+  else await updateFile(fileId, blob);
 }

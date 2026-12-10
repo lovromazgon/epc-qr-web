@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { mergeIndexes, type InvoiceMeta } from "./sync";
+import { newerDebtor } from "./settings";
 
 function invoice(id: string, overrides: Partial<InvoiceMeta> = {}): InvoiceMeta {
   return {
@@ -76,5 +77,20 @@ describe("mergeIndexes", () => {
       deleted: [],
     });
     expect(ids(merged.invoices)).toEqual(["a", "b"]);
+  });
+});
+
+describe("newerDebtor", () => {
+  const d = (updatedAt: number) => ({ name: "n", iban: "i", bic: "b", updatedAt });
+
+  it("keeps whichever side exists", () => {
+    expect(newerDebtor(null, null)).toBeNull();
+    expect(newerDebtor(d(1), null)).toEqual(d(1));
+    expect(newerDebtor(null, d(2))).toEqual(d(2));
+  });
+
+  it("keeps the latest edit", () => {
+    expect(newerDebtor(d(1), d(2))).toEqual(d(2));
+    expect(newerDebtor(d(3), d(2))).toEqual(d(3));
   });
 });

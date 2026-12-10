@@ -4,6 +4,8 @@ import { scanQrFromFile, ScanError } from "./scan";
 import { parseUpn, UpnParseError } from "./upn";
 import { buildEpcPayload, EpcError } from "./epc";
 import { renderEpcQr } from "./qr";
+import { buildPain001, type Debtor } from "./pain001";
+import { loadDebtor, saveDebtor } from "./settings";
 import {
   addInvoice,
   clearAllInvoices,
@@ -334,9 +336,8 @@ async function renderPayView(): Promise<HTMLElement> {
     .sort((a, b) => a.createdAt - b.createdAt); // oldest first — pay in the order added
 
   const section = h("section", { class: "pay-view" });
-  section.append(
-    h("button", { class: "btn btn-ghost back-btn", onclick: () => navigate({ name: "list" }) }, "← Back"),
-  );
+  const back = h("button", { class: "btn btn-ghost", onclick: () => navigate({ name: "list" }) }, "← Back");
+  section.append(h("div", { class: "toolbar" }, back));
 
   if (unpaid.length === 0) {
     section.append(
@@ -354,6 +355,12 @@ async function renderPayView(): Promise<HTMLElement> {
     h("div", { class: "pay-head" },
       h("h2", {}, `${unpaid.length} to pay`),
       h("span", { class: "pay-total" }, money.format(total)),
+    ),
+  );
+  back.after(
+    h("div", { class: "toolbar-actions" },
+      h("button", { class: "btn btn-ghost", onclick: () => void editDebtor() }, "Payer details"),
+      h("button", { class: "btn btn-primary", onclick: () => void exportPain001(unpaid) }, "Export for George"),
     ),
   );
 
@@ -381,6 +388,56 @@ function renderPayCard(inv: InvoiceRecord): HTMLElement {
     ),
     h("button", { class: "btn btn-primary pay-card-done", onclick: () => void setPaid(inv, true) }, "✓ Mark as paid"),
   );
+}
+
+/** Asks for the payer details in a dialog; resolves to null when cancelled. */
+function askDebtor(current: Debtor | null): Promise<Debtor | null> {
+  return new Promise((resolve) => {
+    const field = (label: string, name: keyof Debtor, value: string) => {
+      const input = h("input", { name, value, required: true, autocomplete: "off" });
+      return h("label", { class: "dialog-field" }, label, input);
+    };
+    const form = h("form", { method: "dialog" },
+      h("h2", {}, "Payer details"),
+      h("p", { class: "dialog-hint" }, "The account the exported payments are made from. Saved on this device, and synced if you use Google Drive."),
+      field("Name", "name", current?.name ?? ""),
+      field("IBAN", "iban", current?.iban ?? ""),
+      field("BIC", "bic", current?.bic ?? "GIBAATWWXXX"),
+      h("div", { class: "dialog-actions" },
+        h("button", { class: "btn btn-ghost", type: "button", onclick: () => dialog.close() }, "Cancel"),
+        h("button", { class: "btn btn-primary", type: "submit" }, "Save"),
+      ),
+    );
+    const dialog = h("dialog", { class: "dialog" }, form);
+    dialog.addEventListener("close", () => {
+      const data = new FormData(form);
+      const get = (name: string) => String(data.get(name) ?? "").trim();
+      dialog.remove();
+      resolve(dialog.returnValue === "" ? null : { name: get("name"), iban: get("iban"), bic: get("bic") });
+    });
+    form.addEventListener("submit", () => { dialog.returnValue = "save"; });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+/** Shows the dialog and saves the result; null when cancelled. */
+async function editDebtor(): Promise<Debtor | null> {
+  const debtor = await askDebtor(loadDebtor());
+  if (debtor) {
+    saveDebtor({ ...debtor, updatedAt: Date.now() });
+    void runSync();
+  }
+  return debtor;
+}
+
+/** Downloads the unpaid invoices as one SEPA file for George's "Data import". */
+async function exportPain001(invoices: InvoiceRecord[]): Promise<void> {
+  const debtor = loadDebtor() ?? (await editDebtor());
+  if (!debtor) return;
+  const url = URL.createObjectURL(new Blob([buildPain001(invoices, debtor)], { type: "application/xml" }));
+  h("a", { href: url, download: `invoices-${new Date().toISOString().slice(0, 10)}.xml` }).click();
+  URL.revokeObjectURL(url);
 }
 
 async function setPaid(inv: InvoiceRecord, paid: boolean): Promise<void> {
