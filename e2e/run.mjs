@@ -125,6 +125,11 @@ async function testDriveSync(browser, url) {
     names.includes("index.json") && names.some((n) => n.startsWith("img-")),
     "connecting uploads the existing local code and its image",
   );
+  const secondTab = await laptop.context().newPage();
+  await secondTab.goto(url);
+  await synced(secondTab);
+  assert(true, "a new tab reuses the sign-in");
+  await secondTab.close();
 
   const phone = await device();
   await phone.locator("button:has-text('Sync with Google Drive')").click();

@@ -23,6 +23,7 @@ declare const google: {
       initTokenClient(config: {
         client_id: string;
         scope: string;
+        prompt: string;
         callback: (response: TokenResponse) => void;
         error_callback: (error: { type: string }) => void;
       }): { requestAccessToken(): void };
@@ -75,10 +76,10 @@ export function hasDriveToken(): boolean {
 }
 
 function accessToken(): string | undefined {
-  // Session storage: survives a reload, dies with the tab. GIS gives
+  // Local storage, so new tabs reuse the token until it expires. GIS gives
   // browser-only apps no refresh token, so after ~1h the user signs in again.
   const saved: { token: string; expiresAt: number } | null = JSON.parse(
-    sessionStorage.getItem(TOKEN_KEY) ?? "null",
+    localStorage.getItem(TOKEN_KEY) ?? "null",
   );
   if (saved === null || saved.expiresAt - 60_000 < Date.now()) return undefined;
   return saved.token;
@@ -95,6 +96,8 @@ export async function connectDrive(): Promise<void> {
       .initTokenClient({
         client_id: CLIENT_ID,
         scope: SCOPE,
+        // Google's default re-shows the account chooser on every sign-in.
+        prompt: "",
         callback: resolve,
         error_callback: (error) =>
           reject(new Error(signInErrors[error.type] ?? `Google sign-in failed (${error.type}).`)),
@@ -108,7 +111,7 @@ export async function connectDrive(): Promise<void> {
   if (!google.accounts.oauth2.hasGrantedAllScopes(response, SCOPE)) {
     throw new Error("Sync needs permission to store its data in your Google Drive.");
   }
-  sessionStorage.setItem(
+  localStorage.setItem(
     TOKEN_KEY,
     JSON.stringify({ token: response.access_token, expiresAt: Date.now() + response.expires_in * 1000 }),
   );
@@ -120,7 +123,7 @@ export async function connectDrive(): Promise<void> {
  * revoke the app's access on the user's other devices too.
  */
 export function disconnectDrive(): void {
-  sessionStorage.removeItem(TOKEN_KEY);
+  localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(LINKED_KEY);
 }
 
@@ -131,7 +134,7 @@ async function driveFetch(path: string, init: RequestInit = {}): Promise<Respons
   headers.set("Authorization", `Bearer ${token}`);
   const response = await fetch(API + path, { ...init, headers });
   if (response.status === 401) {
-    sessionStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(TOKEN_KEY);
     throw new DriveAuthError();
   }
   // Another device may have deleted the file already.
