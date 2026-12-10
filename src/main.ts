@@ -98,7 +98,7 @@ function renderHeader(): HTMLElement {
   return h(
     "header",
     { class: "app-header" },
-    h("div", { class: "brand" }, h("span", { class: "logo" }, "🧾"), h("h1", {}, "UPN → EPC")),
+    h("div", { class: "brand" }, h("img", { class: "logo", src: "./icon.svg", alt: "" }), h("h1", {}, "UPN → EPC")),
     h("p", { class: "tagline" }, "Convert Slovenian UPN codes to EPC (SEPA) QR codes."),
     renderSyncBar(),
   );
@@ -168,7 +168,7 @@ async function renderList(): Promise<HTMLElement> {
         { class: "empty" },
         h("div", { class: "empty-icon" }, "📷"),
         h("p", { class: "empty-title" }, "No codes yet"),
-        h("p", { class: "empty-hint" }, "Add a screenshot or photo of a UPN QR code to get started."),
+        h("p", { class: "empty-hint" }, "Add a screenshot, photo, or PDF of a UPN invoice to get started."),
       ),
     );
     return section;
@@ -389,7 +389,7 @@ async function setPaid(inv: InvoiceRecord, paid: boolean): Promise<void> {
 function makeAddButton(): HTMLElement {
   const input = h("input", {
     type: "file",
-    accept: "image/*",
+    accept: "image/*,application/pdf",
     multiple: true,
     hidden: true,
     onchange: () => {
@@ -433,7 +433,7 @@ async function handleFiles(files: File[]): Promise<void> {
 
 /** Returns true when a new invoice was added, false when it was a duplicate. */
 async function importFile(file: File): Promise<boolean> {
-  const raw = await scanQrFromFile(file);
+  const { text: raw, image } = await scanQrFromFile(file);
   const fields = parseUpn(raw);
   const epcPayload = buildEpcPayload(fields);
   const hash = await sha256Hex(raw);
@@ -442,7 +442,7 @@ async function importFile(file: File): Promise<boolean> {
   const record: InvoiceRecord = {
     id: crypto.randomUUID(),
     createdAt: Date.now(),
-    imageBlob: file,
+    imageBlob: image,
     upnRaw: raw,
     fields,
     epcPayload,

@@ -12,6 +12,7 @@
     "test:e2e": "node e2e/run.mjs"
   },
   "dependencies": {
+    "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "zxing-wasm": "^3.1.0"
   },

@@ -53,6 +53,17 @@ body {
   padding: 32px 20px 80px;
 }
 
+.site-footer {
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+  padding: 0 20px 32px;
+}
+
+.site-footer a {
+  color: inherit;
+}
+
 /* ---- header ---- */
 
 .app-header {
@@ -66,8 +77,8 @@ body {
 }
 
 .logo {
-  font-size: 30px;
-  line-height: 1;
+  width: 32px;
+  height: 32px;
 }
 
 .app-header h1 {
