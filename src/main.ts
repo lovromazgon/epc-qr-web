@@ -16,10 +16,13 @@ import {
 import { formatDateTime, formatIban, formatReference, money } from "./format";
 import {
   connectDrive,
+  deleteFile,
   disconnectDrive,
+  downloadFile,
   DriveAuthError,
   hasDriveToken,
   isDriveLinked,
+  listFiles,
   loadGoogleSignIn,
 } from "./drive";
 import { syncWithDrive } from "./sync";
@@ -511,6 +514,12 @@ async function runSync(): Promise<void> {
   let changed = false;
   try {
     changed = await syncWithDrive();
+    // After the sync, so files already imported on another device count as duplicates.
+    inboxRun ??= importInbox().finally(() => (inboxRun = undefined));
+    if (await inboxRun) {
+      await syncWithDrive();
+      changed = true;
+    }
     syncError = null;
   } catch (err) {
     // An expired token only pauses sync; the bar offers to sign in again.
@@ -519,6 +528,51 @@ async function runSync(): Promise<void> {
   syncing = false;
   if (changed) await render();
   else updateSyncBar();
+}
+
+// Files an outside script (the Gmail Apps Script) drops into the Drive app
+// folder, named inbox-<message id>-<file name>. Each is imported like an
+// upload, then removed from Drive.
+const INBOX_PREFIX = "inbox-";
+// Overlapping syncs share one import, so no file is imported twice.
+let inboxRun: Promise<boolean> | undefined;
+
+/** Imports the Drive inbox; returns true when it found any files. */
+async function importInbox(): Promise<boolean> {
+  // Emails often carry extra PDFs (terms, price lists) next to the invoice,
+  // so a file without a code only counts as a failure if its whole email has none.
+  const emails = new Map<string, [name: string, fileId: string][]>();
+  for (const [name, fileId] of await listFiles()) {
+    if (!name.startsWith(INBOX_PREFIX)) continue;
+    const rest = name.slice(INBOX_PREFIX.length);
+    const messageId = rest.split("-")[0];
+    emails.set(messageId, [...(emails.get(messageId) ?? []), [rest.slice(messageId.length + 1) || rest, fileId]]);
+  }
+  if (emails.size === 0) return false;
+
+  let added = 0;
+  let duplicates = 0;
+  const failures: string[] = [];
+  for (const files of emails.values()) {
+    const errors: string[] = [];
+    let found = false;
+    for (const [name, fileId] of files) {
+      const blob = await downloadFile(fileId);
+      try {
+        if (await importFile(new File([blob], name, { type: blob.type }))) added += 1;
+        else duplicates += 1;
+        found = true;
+      } catch (err) {
+        errors.push(describeError(name, err, true));
+      }
+      // Also on failure: a file without a UPN code would fail on every sync.
+      await deleteFile(fileId);
+    }
+    if (!found) failures.push(...errors);
+  }
+  const summary = summarize(added, duplicates, failures, added + duplicates + failures.length);
+  banner = { ...summary, text: `From Gmail: ${summary.text}` };
+  return true;
 }
 
 async function onConnect(): Promise<void> {

@@ -5,10 +5,12 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const fixture = join(here, "fixtures", "upn-sample.png");
+const pdfFixture = join(here, "fixtures", "upn-sample.pdf");
 
 function startPreview() {
   return new Promise((resolve, reject) => {
@@ -154,6 +156,49 @@ async function testDriveSync(browser, url) {
   assert(true, "deleted on the first device disappears on the second");
 }
 
+// The Gmail Apps Script drops PDFs into the app folder as inbox-* files.
+async function testInbox(browser, url) {
+  const drive = fakeDrive();
+  const blankPage = await browser.newPage();
+  await blankPage.setContent("<p>Splošni pogoji</p>");
+  const pdfWithoutCode = await blankPage.pdf();
+  await blankPage.close();
+  // Email 1: the invoice plus an extra PDF without a code. Email 2: no invoice at all.
+  drive.files.set("inbox-1", {
+    name: "inbox-msg1-racun.pdf",
+    type: "application/pdf",
+    body: readFileSync(pdfFixture),
+  });
+  drive.files.set("inbox-2", { name: "inbox-msg1-pogoji.pdf", type: "application/pdf", body: pdfWithoutCode });
+  drive.files.set("inbox-3", { name: "inbox-msg2-cenik.pdf", type: "application/pdf", body: pdfWithoutCode });
+  const context = await browser.newContext();
+  await context.route("https://accounts.google.com/gsi/client", (route) =>
+    route.fulfill({ contentType: "text/javascript", body: FAKE_GIS }));
+  await context.route("https://www.googleapis.com/**", drive.handle);
+  const page = await context.newPage();
+  await page.goto(url);
+
+  console.log("\nGmail inbox:");
+  await page.locator("button:has-text('Sync with Google Drive')").click();
+  await page.locator(".sync-bar:has-text('Synced with Google Drive')").waitFor({ timeout: 20000 });
+  assert(
+    (await page.locator(".invoice-recipient").textContent()) === "PODJETJE ČŠŽ D.O.O.",
+    "PDF from the inbox is imported",
+  );
+  const bannerText = await page.locator(".banner").textContent();
+  assert(bannerText?.includes("From Gmail: Added 1"), "banner reports the import");
+  assert(
+    bannerText.includes("cenik.pdf") && !bannerText.includes("pogoji.pdf"),
+    "banner names only the email without an invoice, not the extra PDF next to one",
+  );
+  const names = [...drive.files.values()].map((f) => f.name);
+  assert(!names.some((n) => n.startsWith("inbox-")), "inbox files are removed from Drive, failed ones too");
+  assert(names.some((n) => n.startsWith("img-")), "imported invoice's image is synced to Drive");
+  const index = JSON.parse([...drive.files.values()].find((f) => f.name === "index.json").body.toString());
+  assert(index.invoices.length === 1, "imported invoice is in the Drive index");
+  await context.close();
+}
+
 const { proc, url } = await startPreview();
 const browser = await chromium.launch();
 let failed = false;
@@ -267,6 +312,7 @@ try {
   assert(errors.length === 0, `no external/failed requests (saw: ${errors.join("; ") || "none"})`);
 
   await testDriveSync(browser, url);
+  await testInbox(browser, url);
   console.log("\nE2E PASSED");
 } catch (err) {
   failed = true;
